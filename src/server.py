@@ -22,6 +22,57 @@ from pydantic import AnyUrl
 logging.basicConfig(level=logging.INFO)
 logger: logging.Logger = logging.getLogger(__name__)
 
+# Load API keys from a .env file next to the project root, so the server picks
+# them up regardless of the client's working directory. Real environment
+# variables always win over .env values.
+_ENV_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+try:
+    from dotenv import load_dotenv
+
+    if load_dotenv(_ENV_FILE, override=False):
+        logger.info(f"Loaded environment variables from {_ENV_FILE}")
+except ImportError:
+    logger.debug("python-dotenv not installed; relying on process environment only")
+
+
+class _SecretRedactingFilter(logging.Filter):
+    """Strip API keys out of every log record before it is emitted.
+
+    Pixabay takes its key as a query parameter, so the key can surface in any
+    log line that carries a request URL -- an exception message, a traceback,
+    or urllib3's own debug output. Rather than patching each call site, this
+    filter is attached to the root logger so every path is covered.
+    """
+
+    ENV_VARS = ("UNSPLASH_ACCESS_KEY", "PEXELS_API_KEY", "PIXABAY_API_KEY")
+
+    def _secrets(self) -> List[str]:
+        # Read on each call so a key set after startup is still redacted.
+        return [v for v in (os.getenv(n) for n in self.ENV_VARS) if v]
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        secrets = self._secrets()
+        if not secrets:
+            return True
+
+        message = record.getMessage()
+        redacted = message
+        for secret in secrets:
+            redacted = redacted.replace(secret, "***REDACTED***")
+
+        if redacted != message:
+            # Args were interpolated into the redacted text above; clearing them
+            # stops the handler from re-applying them to the unredacted msg.
+            record.msg = redacted
+            record.args = ()
+        return True
+
+
+_redactor = _SecretRedactingFilter()
+logging.getLogger().addFilter(_redactor)
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(_redactor)
+
 server: Server = Server(__name__)
 
 
@@ -120,7 +171,8 @@ def make_api_request(source_id: str, query: str, limit: int = 5) -> Optional[Dic
             params = {"query": query, "per_page": min(limit, 80)}
 
         elif source_id == "pixabay" and api_key:
-            params = {"key": api_key, "q": query, "per_page": min(limit, 200)}
+            # Pixabay rejects per_page below 3 with a 400, so clamp the floor.
+            params = {"key": api_key, "q": query, "per_page": max(3, min(limit, 200))}
 
         logger.info(f"Making API request to {source_id}: {api_url}")
         response = requests.get(api_url, headers=headers, params=params, timeout=10)
@@ -129,7 +181,10 @@ def make_api_request(source_id: str, query: str, limit: int = 5) -> Optional[Dic
         return response.json()
 
     except requests.RequestException as e:
-        logger.error(f"API request failed for {source_id}: {e}")
+        # Pixabay passes the key as a query param, so it shows up in the URL
+        # embedded in the exception message. Never let it reach the logs.
+        message = str(e).replace(api_key, "***") if api_key else str(e)
+        logger.error(f"API request failed for {source_id}: {message}")
         return None
     except json.JSONDecodeError as e:
         logger.error(f"Failed to parse JSON response from {source_id}: {e}")
@@ -455,8 +510,8 @@ async def check_api_status() -> List[TextContent]:
             else:
                 api_key = os.getenv(api_key_env)
                 if api_key:
-                    # Mask the key for security
-                    masked_key = api_key[:8] + "..." if len(api_key) > 8 else "***"
+                    # Report only that a key exists; never echo any part of it.
+                    masked_key = f"{len(api_key)} chars"
                     content.append(
                         f"✅ **API Key ({api_key_env}):** Configured ({masked_key})\n"
                     )

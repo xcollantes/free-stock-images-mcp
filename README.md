@@ -1,3 +1,5 @@
+
+
 # Free Stock Images MCP Server
 
 A Model Context Protocol (MCP) server that provides access to multiple free
@@ -32,7 +34,7 @@ StockVault.
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-username/free-stock-images-mcp.git
+git clone https://github.com/xcollantes/free-stock-images-mcp.git
 cd free-stock-images-mcp
 
 # Create virtual environment
@@ -159,7 +161,7 @@ Access information about stock image sources:
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-username/free-stock-images-mcp.git
+git clone https://github.com/xcollantes/free-stock-images-mcp.git
 cd free-stock-images-mcp
 
 # Create virtual environment
